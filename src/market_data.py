@@ -25,6 +25,33 @@ def _fmt_time(t) -> str:
     return "" if t is None or pd.isna(t) else t.strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
+def _yahoo_time(v):
+    """Yahoo's regularMarketTime in New York time (yfinance gives seconds or a Timestamp)."""
+    if v is None:
+        return pd.NaT
+    t = pd.to_datetime(v, unit="s", utc=True) if isinstance(v, (int, float)) else pd.Timestamp(v)
+    if t.tzinfo is None:
+        t = t.tz_localize("UTC")
+    return t.tz_convert(NY)
+
+
+def _previous_close(meta: dict):
+    """Yahoo's close of the day before its latest bar.
+
+    yfinance 1.5 passes it on as previousClose; 1.8 dropped that field, so
+    otherwise price − the day's change (both from Yahoo, same value). Not
+    chartPreviousClose: yfinance asks for a wider range, so that one can be
+    days older (^GSPC on 2026-12-10 with 1.5.2), and not fast_info (computed
+    by yfinance from hourly bars, a few cents off).
+    """
+    if meta.get("previousClose") is not None:
+        return float(meta["previousClose"])
+    price, chg = meta.get("regularMarketPrice"), meta.get("fulldayChange")
+    if price is None or chg is None:
+        return None
+    return round(float(price) - float(chg), 6)
+
+
 _CALENDAR: list | None = None
 
 
@@ -197,16 +224,13 @@ class IndexDataRetriever:
     #            final     updated after FINAL_AFTER (Yahoo publishes the DJ
     #                      closes in one batch at about 17:37 New York)
     #            confirmed equal to Yahoo's previous close, given with the next
-    #                      day's bar (previousClose): the official close.
-    #                      (Not chartPreviousClose: yfinance asks Yahoo for a
-    #                      wider range, so that one can be days older.)
+    #                      day's bar: the official close (see _previous_close)
     #            unknown   saved before this column existed
     # A row is never replaced by one with a weaker status.
 
     def _merge_daily(self, existing, new_data, meta, yf_symbol):
         new_data = new_data.copy()
-        upd = pd.to_datetime((meta or {}).get("regularMarketTime"), unit="s", utc=True)
-        upd = upd.tz_convert(NY) if pd.notna(upd) else pd.NaT
+        upd = _yahoo_time((meta or {}).get("regularMarketTime"))
         new_data["Updated"] = ""
         new_data["Status"] = "final"            # bars before the latest are past days
         last = new_data.index[-1]
@@ -236,7 +260,7 @@ class IndexDataRetriever:
 
     def _confirm_previous(self, existing, last_bar, meta, yf_symbol):
         """Set the trading day before `last_bar` to Yahoo's previous close."""
-        prev = (meta or {}).get("previousClose")
+        prev = _previous_close(meta or {})
         day = _trading_day_before(last_bar)
         if prev is None or day is None:
             return existing
