@@ -7,3 +7,6 @@ dist/
 build/
 .venv/
 venv/
+
+# frozen industry history recovered from StockCharts files (sc_Clone/freeze_industry_history.py)
+data/freeze/

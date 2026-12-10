@@ -1,5 +1,13 @@
 # TODO
 
+## 0. Verify the midday-close fix (added 2026-12-10)
+Rows now carry `Updated` + `Status` (partial / final / confirmed), see README. First real night: Dec 10.
+- [ ] Fri 2026-12-11: runs happened (`gh run list -L 8`), Dec 9 `confirmed`, Dec 10 `final`,
+      no Dec 9 rows in `data/logs/close_corrections.csv`, Dec 10 identical to StockCharts
+      (`python tools/compare_stockcharts.py 2026-12-10`). Full checklist: `../sc_Clone/TODO.md`.
+- [ ] Mon 2026-12-14: same for Fri Dec 11 (confirmed only on Monday).
+- [ ] After the clock changes (US 2027-03-14, EU 2027-03-28): still final / confirmed.
+
 ## 1. Check that every index gets data from Yahoo Finance
 Yahoo doesn't carry every Dow Jones index.
 - [x] 2026-10-19: compared `input/DowJonesIndex_list.csv` (103 indexes) with `data/market_data/daily/` (102 files).
