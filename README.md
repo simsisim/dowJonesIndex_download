@@ -86,7 +86,22 @@ Edit this file to control what gets downloaded. No code changes needed.
 3. If the file is already current: skips the ticker entirely
 4. If Yahoo Finance returns no data: records the ticker in `data/logs/failed_tickers.csv`
 
-CSV columns: `Date, Open, High, Low, Close, Volume` — nothing else.
+Daily CSV columns: `Date, Open, High, Low, Close, Volume, Updated, Status` (weekly/monthly: OHLCV only).
+
+Yahoo keeps **no history** for the DJ indexes, only the latest bar, and during the session that bar is a
+midday value. So each daily row says what it is:
+
+| Status | Meaning |
+|---|---|
+| `partial` | Yahoo last updated it before 17:30 New York on its day: may still change |
+| `final` | updated after 17:30 New York (Yahoo publishes the DJ closes in one batch at ~17:37, DWC… at ~18:24) |
+| `confirmed` | equal to Yahoo's `previousClose`, sent with the next day's bar: the official close |
+| `unknown` | saved before the column existed (up to 2026-12-07) |
+
+`Updated` is Yahoo's own time of its last update of the value (`regularMarketTime`). A row is never replaced by
+one with a weaker status. Each run also sets the previous trading day (S&P 500 days in `GSPC.csv`) to Yahoo's
+`previousClose`; if that changes or adds a close, it is logged in `data/logs/close_corrections.csv`. That way a
+day saved mid-session, or missed entirely, is still repaired as long as a run happens before the next close.
 
 ---
 
@@ -144,22 +159,16 @@ The workflow in `.github/workflows/daily_download.yml` runs automatically:
 
 | Setting | Value |
 |---|---|
-| Schedule | Monday – Friday |
-| Time | 22:00 UTC (6:00 pm EST, after US market close) |
+| Main run | 23:45 UTC Mon–Fri (18:45 New York in winter, after Yahoo's DJ close batch) |
+| Backups | 02:00, 05:00, 08:00, 11:00 UTC Tue–Sat (before the next open) |
+| One at a time | `concurrency: daily-download` (two runs pushing at once made one fail) |
 | Manual trigger | Available from the GitHub Actions tab (`workflow_dispatch`) |
 
 After each run it commits the updated CSV files back to the repository, so the data accumulates in git history.
 
-To change the run time, edit the cron expression in `daily_download.yml`:
-```yaml
-- cron: "0 22 * * 1-5"   # 22:00 UTC Mon-Fri
-```
-
-Common alternatives:
-```
-"0 21 * * 1-5"   →  21:00 UTC / 5:00 pm EST
-"30 21 * * 1-5"  →  21:30 UTC / 5:30 pm EST
-```
+GitHub often starts scheduled runs hours late (9–19 h seen in Dec 2026), hence the backups. A run that starts
+during the session does no harm: it saves a `partial` bar, never over a final one, and confirms the day before.
+Cron times are UTC; don't move the main run before ~23:30 UTC (Yahoo's batch is at ~23:24 UTC for DWC… in winter).
 
 ### GitHub setup (first time)
 

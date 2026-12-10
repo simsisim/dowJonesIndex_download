@@ -2,15 +2,24 @@ name: Daily Index Data Download
 
 on:
   schedule:
-    # Runs Mon-Fri at 22:30 UTC (1.5-2.5h after US market close)
-    - cron: "30 22 * * 1-5"
-    # Backup run: Yahoo only serves the latest bar for DJ indexes, so a missed
-    # run loses that day for good. A second run is a no-op if data is current.
-    - cron: "0 4 * * 2-6"
+    # Yahoo publishes the DJ closes at ~17:37 New York (DWC… at ~18:24), i.e.
+    # 22:37/23:24 UTC in winter, 21:37/22:24 UTC in summer. GitHub often starts
+    # scheduled runs hours late, so there are several runs through the night.
+    # Each row in the CSVs says what it is (Status: partial / final / confirmed,
+    # see src/market_data.py): a late run inside the session saves only a
+    # 'partial' bar, never over a final one, and every run sets the previous
+    # day to Yahoo's official previous close ('confirmed').
+    - cron: "45 23 * * 1-5"         # 18:45 New York in winter, 19:45 in summer
+    - cron: "0 2,5,8,11 * * 2-6"    # backups before the next open
   workflow_dispatch:   # allows manual trigger from GitHub UI
 
 permissions:
   contents: write
+
+# one run at a time: two runs pushing at once made one of them fail (2026-12-10)
+concurrency:
+  group: daily-download
+  cancel-in-progress: false
 
 jobs:
   download:

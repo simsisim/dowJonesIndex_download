@@ -15,6 +15,39 @@ from src.config import PARAMS_DIR
 
 log = logging.getLogger(__name__)
 
+NY = "America/New_York"
+FINAL_AFTER = pd.Timedelta(hours=17, minutes=30)   # Yahoo's DJ close batch: ~17:37 NY
+STATUS_RANK = {"unknown": 0, "partial": 1, "final": 2, "confirmed": 3}
+CALENDAR_FILE = os.path.join("data", "market_data", "daily", "GSPC.csv")   # trading days
+
+
+def _fmt_time(t) -> str:
+    return "" if t is None or pd.isna(t) else t.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+_CALENDAR: list | None = None
+
+
+def _trading_day_before(day: pd.Timestamp):
+    """The trading day before `day` (S&P 500 days in the same download), or None."""
+    global _CALENDAR
+    if _CALENDAR is None:
+        try:
+            idx = pd.read_csv(CALENDAR_FILE, usecols=["Date"])["Date"]
+            _CALENDAR = sorted(_to_date_index(pd.Index(idx)))
+        except Exception:
+            _CALENDAR = []
+    earlier = [d for d in _CALENDAR[-30:] if d < day]
+    if not earlier:
+        return None
+    # the S&P file may not have reached `day` yet: then every weekday between
+    # its last day and `day` must be absent (else a day would be skipped)
+    last = earlier[-1]
+    if _CALENDAR[-1] < day and len(pd.bdate_range(last + pd.Timedelta(days=1),
+                                                  day - pd.Timedelta(days=1))):
+        return None
+    return last
+
 
 def _to_date_index(index: pd.Index) -> pd.DatetimeIndex:
     """Return a tz-naive DatetimeIndex (date only, no time component).
@@ -50,6 +83,7 @@ class IndexDataRetriever:
         self.start_date = config.get("start_date", "1990-01-01")
         self.failed: list[dict] = []
         self.successful: list[str] = []
+        self.corrections: list[dict] = []
 
     # ── core helpers ──────────────────────────────────────────────────────────
 
@@ -135,10 +169,15 @@ class IndexDataRetriever:
             self.successful.append(yf_symbol)
             return
 
-        # Merge with existing data
+        existing = None
         if os.path.isfile(file_path):
             existing = pd.read_csv(file_path, index_col="Date")
             existing.index = _to_date_index(existing.index)
+
+        if self.interval == "1d":
+            merged = self._merge_daily(existing, new_data, ticker_obj.history_metadata,
+                                       yf_symbol)
+        elif existing is not None:
             existing = existing[[c for c in ohlcv if c in existing.columns]]
             merged = pd.concat([existing, new_data])
             merged = merged[~merged.index.duplicated(keep="last")]
@@ -148,6 +187,74 @@ class IndexDataRetriever:
 
         merged.to_csv(file_path)
         self.successful.append(yf_symbol)
+
+    # ── daily rows: what each value is ───────────────────────────────────────
+    #
+    # Yahoo keeps no history for the DJ indexes: only the latest bar, and that
+    # bar can be a midday value. Each daily row therefore says what it is:
+    #   Updated  Yahoo's own time of its last update of the value (New York)
+    #   Status   partial   updated before FINAL_AFTER on its day: may still change
+    #            final     updated after FINAL_AFTER (Yahoo publishes the DJ
+    #                      closes in one batch at about 17:37 New York)
+    #            confirmed equal to Yahoo's previous close, given with the next
+    #                      day's bar (previousClose): the official close.
+    #                      (Not chartPreviousClose: yfinance asks Yahoo for a
+    #                      wider range, so that one can be days older.)
+    #            unknown   saved before this column existed
+    # A row is never replaced by one with a weaker status.
+
+    def _merge_daily(self, existing, new_data, meta, yf_symbol):
+        new_data = new_data.copy()
+        upd = pd.to_datetime((meta or {}).get("regularMarketTime"), unit="s", utc=True)
+        upd = upd.tz_convert(NY) if pd.notna(upd) else pd.NaT
+        new_data["Updated"] = ""
+        new_data["Status"] = "final"            # bars before the latest are past days
+        last = new_data.index[-1]
+        cut = pd.Timestamp(last.date()).tz_localize(NY) + FINAL_AFTER
+        new_data.loc[last, "Updated"] = _fmt_time(upd)
+        new_data.loc[last, "Status"] = "final" if pd.notna(upd) and upd >= cut else "partial"
+        # Yahoo's previousClose belongs to the day before the bar its update
+        # time is on; only use it when that bar is the latest one we got
+        same_bar = pd.notna(upd) and upd.date() == last.date()
+
+        if existing is None:
+            return new_data
+        for col, default in (("Updated", ""), ("Status", "unknown")):
+            if col not in existing:
+                existing[col] = default
+        existing = existing[list(new_data.columns)]
+        if same_bar:
+            existing = self._confirm_previous(existing, last, meta, yf_symbol)
+
+        rank = lambda s: s.map(STATUS_RANK).fillna(0)
+        both = new_data.index.intersection(existing.index)
+        weaker = both[(rank(new_data.loc[both, "Status"]) < rank(existing.loc[both, "Status"])).to_numpy()]
+        new_data = new_data.drop(weaker)
+        merged = pd.concat([existing, new_data])
+        merged = merged[~merged.index.duplicated(keep="last")]
+        return merged.sort_index()
+
+    def _confirm_previous(self, existing, last_bar, meta, yf_symbol):
+        """Set the trading day before `last_bar` to Yahoo's previous close."""
+        prev = (meta or {}).get("previousClose")
+        day = _trading_day_before(last_bar)
+        if prev is None or day is None:
+            return existing
+        old = existing["Close"].get(day)
+        if day in existing.index and existing.at[day, "Status"] == "confirmed" \
+                and abs(old / prev - 1) < 1e-6:
+            return existing
+        if old is None or pd.isna(old) or abs(old / prev - 1) > 1e-6:
+            self.corrections.append({"run": _fmt_time(pd.Timestamp.now(tz=NY)),
+                                     "symbol": yf_symbol, "date": day.strftime("%Y-%m-%d"),
+                                     "status_was": existing["Status"].get(day, "missing"),
+                                     "close_was": old, "close_now": prev})
+        if day not in existing.index:
+            existing.loc[day] = pd.Series(dtype=object)
+            existing = existing.sort_index()
+        existing.at[day, "Close"] = prev
+        existing.at[day, "Status"] = "confirmed"
+        return existing
 
     # ── public entry point ────────────────────────────────────────────────────
 
@@ -166,8 +273,18 @@ class IndexDataRetriever:
                 time.sleep(10)
 
         self._save_failed()
+        self._save_corrections()
         print(f"  {self.interval}: {len(self.successful)}/{total} OK"
               + (f"  —  {len(self.failed)} FAILED (see logs/failed_tickers.csv)" if self.failed else ""))
+
+    def _save_corrections(self):
+        """Append the closes that Yahoo's previous close changed (or added)."""
+        if not self.corrections:
+            return
+        path = os.path.join(PARAMS_DIR["LOGS_DIR"], "close_corrections.csv")
+        df = pd.DataFrame(self.corrections)
+        df.to_csv(path, mode="a", index=False, header=not os.path.isfile(path))
+        print(f"  {len(df)} closes set from Yahoo's previous close (see {path})")
 
     def _save_failed(self):
         failed_path = os.path.join(PARAMS_DIR["LOGS_DIR"], "failed_tickers.csv")
