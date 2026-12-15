@@ -11,7 +11,7 @@ import sys
 
 import pandas as pd
 
-SC_DIR = os.path.join("..", "stockCharts", "output", "industry_summary")
+SC_DIR = os.path.join("..", "stockCharts_v2", "output", "industry_summary")
 YF_DIR = os.path.join("data", "market_data", "daily")
 
 
