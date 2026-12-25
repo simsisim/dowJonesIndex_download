@@ -8,6 +8,9 @@ Rows now carry `Updated` + `Status` (partial / final / confirmed), see README. F
 - [ ] Mon 2026-12-14: same for Fri Dec 11 (confirmed only on Monday).
 - [ ] After the clock changes (US 2027-03-14, EU 2027-03-28): still final / confirmed.
 
+- [x] 2026-12-25: `final` no longer depends on a fixed 17:30 stamp (Dec 10, 14 and 24 were right but stayed
+      `partial`): stamp after the session + fetched after 19:00 New York. Test: `python -m pytest tests`.
+
 ## 1. Check that every index gets data from Yahoo Finance
 Yahoo doesn't carry every Dow Jones index.
 - [x] 2026-10-19: compared `input/DowJonesIndex_list.csv` (103 indexes) with `data/market_data/daily/` (102 files).

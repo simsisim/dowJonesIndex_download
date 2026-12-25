@@ -93,8 +93,8 @@ midday value. So each daily row says what it is:
 
 | Status | Meaning |
 |---|---|
-| `partial` | Yahoo last updated it before 17:30 New York on its day: may still change |
-| `final` | updated after 17:30 New York (Yahoo publishes the DJ closes in one batch at ~17:37, DWC… at ~18:24) |
+| `partial` | a value from during the session, or fetched before 19:00 New York on its day: may still change |
+| `final` | Yahoo updated it after the session (16:00, short days 13:00 New York) **and** the run fetched it after 19:00: Yahoo's evening batch comes between 17:06 and 17:37, DWC… up to 18:41 |
 | `confirmed` | equal to Yahoo's `previousClose`, sent with the next day's bar: the official close |
 | `unknown` | saved before the column existed (up to 2026-12-07) |
 

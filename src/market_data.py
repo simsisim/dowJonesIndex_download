@@ -16,13 +16,33 @@ from src.config import PARAMS_DIR
 log = logging.getLogger(__name__)
 
 NY = "America/New_York"
-FINAL_AFTER = pd.Timedelta(hours=17, minutes=30)   # Yahoo's DJ close batch: ~17:37 NY
+FETCH_FINAL_AFTER = pd.Timedelta(hours=19)   # Yahoo's DJ close batch is done by then (latest seen 18:41 NY)
 STATUS_RANK = {"unknown": 0, "partial": 1, "final": 2, "confirmed": 3}
 CALENDAR_FILE = os.path.join("data", "market_data", "daily", "GSPC.csv")   # trading days
 
 
 def _fmt_time(t) -> str:
     return "" if t is None or pd.isna(t) else t.strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def _session_close(day) -> pd.Timestamp:
+    """End of the US session of a trading day: 16:00 New York, 13:00 on the
+    short days (July 3, the day after Thanksgiving, December 24)."""
+    day = pd.Timestamp(day.date())
+    after_thanksgiving = day.month == 11 and day.weekday() == 4 and 23 <= day.day <= 29
+    short = (day.month, day.day) in ((7, 3), (12, 24)) or after_thanksgiving
+    return (day + pd.Timedelta(hours=13 if short else 16)).tz_localize(NY)
+
+
+def _is_final(day, updated, fetched) -> bool:
+    """Is Yahoo's bar of `day` the closing one? Yes when Yahoo last updated it
+    after the session AND we fetched it after Yahoo's evening batch. The time of
+    the update alone doesn't tell: the batch came at 17:06 (short day), 17:27 and
+    17:37, and some indexes keep a 16:00 or 16:35 stamp on their final close."""
+    if pd.isna(updated):
+        return False
+    batch_done = (pd.Timestamp(day.date()) + FETCH_FINAL_AFTER).tz_localize(NY)
+    return updated >= _session_close(day) and fetched >= batch_done
 
 
 def _yahoo_time(v):
@@ -220,9 +240,9 @@ class IndexDataRetriever:
     # Yahoo keeps no history for the DJ indexes: only the latest bar, and that
     # bar can be a midday value. Each daily row therefore says what it is:
     #   Updated  Yahoo's own time of its last update of the value (New York)
-    #   Status   partial   updated before FINAL_AFTER on its day: may still change
-    #            final     updated after FINAL_AFTER (Yahoo publishes the DJ
-    #                      closes in one batch at about 17:37 New York)
+    #   Status   partial   may still change
+    #            final     updated after the session and fetched after Yahoo's
+    #                      evening batch (see _is_final)
     #            confirmed equal to Yahoo's previous close, given with the next
     #                      day's bar: the official close (see _previous_close)
     #            unknown   saved before this column existed
@@ -234,9 +254,8 @@ class IndexDataRetriever:
         new_data["Updated"] = ""
         new_data["Status"] = "final"            # bars before the latest are past days
         last = new_data.index[-1]
-        cut = pd.Timestamp(last.date()).tz_localize(NY) + FINAL_AFTER
         new_data.loc[last, "Updated"] = _fmt_time(upd)
-        new_data.loc[last, "Status"] = "final" if pd.notna(upd) and upd >= cut else "partial"
+        new_data.loc[last, "Status"] = "final" if _is_final(last, upd, pd.Timestamp.now(tz=NY)) else "partial"
         # Yahoo's previousClose belongs to the day before the bar its update
         # time is on; only use it when that bar is the latest one we got
         same_bar = pd.notna(upd) and upd.date() == last.date()
